@@ -20,6 +20,7 @@ import { reachable } from './commute'
 import { sendBrief, telegramReady, type TelegramEnv } from './telegram'
 import { CAREER_PAGES, fetchCareerPage } from './careers'
 import { BOARDS, fetchBoard } from './boards'
+import { RECHECK_EVERY_MS, RECHECK_PER_TICK, expiredByAge, goneStatus, verifiable } from './stale'
 import { briefText, getBrief } from '../interview/brief'
 import { MAX_PAGES, PAGE_SIZE, PLACES, SOURCES, looksLikeIt, parseResults, searchUrl, triage, type Place, type Source } from './search'
 
@@ -27,7 +28,7 @@ import { MAX_PAGES, PAGE_SIZE, PLACES, SOURCES, looksLikeIt, parseResults, searc
 // plan includes. The cap is for the queue's first days, when it holds a hundred and more.
 const DAILY_AGENT_RUNS = 30
 
-export type TickResult = { step: 'remind' | 'search' | 'score' | 'followup' | 'digest' | 'idle'; detail: string }
+export type TickResult = { step: 'remind' | 'search' | 'score' | 'followup' | 'digest' | 'recheck' | 'idle'; detail: string }
 export type ScoutEnv = Env & TelegramEnv & Llm & { RESEND_API_KEY?: string; NOTIFY_EMAIL?: string; DIGEST_EMAIL?: string }
 
 /** Prague-local calendar day, so "today" turns over at midnight here, not in UTC. */
@@ -245,7 +246,51 @@ export async function tick(env: ScoutEnv): Promise<TickResult> {
     return { step: 'digest', detail: sent }
   }
 
+  // 4. With the rest of the morning, recheck the inbox: a posting taken down since the scout found
+  // it leaves the inbox. A dozen a tick, each one about once a day.
+  const rechecked = await recheckInbox(env)
+  if (rechecked) return { step: 'recheck', detail: rechecked }
+
   return { step: 'idle', detail: 'everything for today is done' }
+}
+
+async function recheckInbox(env: Env): Promise<string | null> {
+  const now = Date.now()
+  const at = new Date(now).toISOString()
+  const due = new Date(now - RECHECK_EVERY_MS).toISOString()
+  const { results: rows } = await env.DB.prepare(
+    "SELECT id, job_url, found_at FROM suggestions WHERE status = 'new' AND (checked_at IS NULL OR checked_at < ?) ORDER BY checked_at IS NOT NULL, checked_at LIMIT ?",
+  )
+    .bind(due, RECHECK_PER_TICK)
+    .all<{ id: string; job_url: string; found_at: string }>()
+  if (rows.length === 0) return null
+  const gone = await Promise.all(
+    rows.map(async (r) => {
+      if (!verifiable(r.job_url)) return expiredByAge(r.job_url, r.found_at, now)
+      try {
+        const res = await fetch(r.job_url, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JobTrackerScout/1.0)', 'Accept-Language': 'cs' },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(8_000),
+        })
+        // Only the status matters; reading the page would spend the tick's few milliseconds of CPU.
+        await res.body?.cancel()
+        return goneStatus(res.status)
+      } catch {
+        // A timeout or a network error says nothing about the posting; it is looked at again tomorrow.
+        return false
+      }
+    }),
+  )
+  await env.DB.batch(
+    rows.map((r, i) =>
+      gone[i]
+        ? env.DB.prepare("UPDATE suggestions SET status = 'skipped', gone_at = ?1, checked_at = ?1 WHERE id = ?2 AND status = 'new'").bind(at, r.id)
+        : env.DB.prepare('UPDATE suggestions SET checked_at = ? WHERE id = ?').bind(at, r.id),
+    ),
+  )
+  const n = gone.filter(Boolean).length
+  return `${rows.length} inbox postings rechecked, ${n} taken down`
 }
 
 export type DigestRow = {
@@ -296,8 +341,9 @@ async function insertFound(env: Env, found: Candidate[]) {
   // Keyed on letters and digits only: a careers page writes "FPGA / RFSoC" where Jobs.cz has
   // "FPGA/RFSoC".
   const key = (title: string, company: string | null) => `${title} | ${company ?? ''}`.toLowerCase().replace(/[^\p{L}\p{N}|+#]+/gu, '')
+  // A posting found taken down (stale.ts) does not count: the same role posted again is open again.
   const known = new Set(
-    (await env.DB.prepare('SELECT title, company FROM suggestions').all<{ title: string; company: string | null }>()).results.map((r) =>
+    (await env.DB.prepare('SELECT title, company FROM suggestions WHERE gone_at IS NULL').all<{ title: string; company: string | null }>()).results.map((r) =>
       key(r.title, r.company),
     ),
   )
