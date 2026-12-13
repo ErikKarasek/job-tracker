@@ -6,7 +6,7 @@
 // The full dataset is 188 MB; the daily increment (new, changed and withdrawn vacancies) is about
 // 12 MB, ~2 400 vacancies, of which ~75 are IT work. That is what the scout reads, once a day.
 // Terms of use: https://data.mpsv.cz/web/data/podminky-uziti
-import { cityFromPsc } from './commute'
+import { fullyRemote, mpsvTown, type MpsvPlace } from './commute'
 
 const INCREMENT = (day: string) => `https://data.mpsv.cz/od/soubory/volna-mista-prirustek/volna-mista-prirustek-${day}.json`
 export const DETAIL = (portalId: number) => `https://up.gov.cz/volna-mista-v-cr#/volna-mista-detail/${portalId}`
@@ -14,9 +14,6 @@ export const DETAIL = (portalId: number) => `https://up.gov.cz/volna-mista-v-cr#
 // CZ-ISCO 251x ICT developers and analysts (2519 is testing), 252x database, network and system
 // administration, 351x ICT operations and user support technicians.
 const IT_ISCO = /^(251|252|351)/
-// RÚIAN region codes: Královéhradecký and Pardubický, the Hradec Králové commute.
-const REGIONS: Record<string, string> = { 'Kraj/86': 'Královéhradecký kraj', 'Kraj/94': 'Pardubický kraj' }
-const REMOTE_TEXT = /(home.?office|z domova|remote|na dálku)/i
 
 type Loc = { cs?: string } | null
 type Vacancy = {
@@ -29,10 +26,7 @@ type Vacancy = {
   typZmenyOpenData?: { id?: string } | null
   zverejnovat?: { id?: string } | null
   zamestnavatel?: { nazev?: string } | null
-  mistoVykonuPrace?: {
-    typMistaVykonuPrace?: { id?: string } | null
-    pracoviste?: { adresa?: { kraj?: { id?: string } | null; psc?: string | number | null } | null }[] | null
-  } | null
+  mistoVykonuPrace?: MpsvPlace
   pozadovanaDovednost?: { popis?: string | null }[] | null
   pozadovanaJazykovaZnalost?: { popis?: string | null; jazyk?: { id?: string } | null }[] | null
   vyhodyVolnehoMista?: { popis?: string | null }[] | null
@@ -50,7 +44,7 @@ export type MpsvFound = {
   text: string
 }
 
-/** Yesterday's IT vacancies in the region (or anywhere, when they say remote), new or changed. */
+/** Yesterday's IT vacancies in Hradec Králové or Pardubice (or fully remote), new or changed. */
 export async function fetchMpsv(day: string): Promise<MpsvFound[]> {
   const res = await fetch(INCREMENT(day), { signal: AbortSignal.timeout(30_000) })
   // The file for a day appears in the evening; a missing one just means there is nothing yet.
@@ -64,12 +58,11 @@ export async function fetchMpsv(day: string): Promise<MpsvFound[]> {
     if (!/novy|zmeneny/.test(change) || !v.zverejnovat?.id?.endsWith('ano')) continue
     if (!IT_ISCO.test(v.profeseCzIsco?.id?.split('/').pop() ?? '')) continue
     const text = v.upresnujiciInformace?.cs ?? ''
-    const region = v.mistoVykonuPrace?.pracoviste?.map((p) => REGIONS[p.adresa?.kraj?.id ?? '']).find(Boolean)
-    // The town from the postcode, so the commute filter can tell Pardubice from the rest of its region.
-    const city = v.mistoVykonuPrace?.pracoviste?.map((p) => cityFromPsc(p.adresa?.psc)).find(Boolean)
-    const anywhere = v.mistoVykonuPrace?.typMistaVykonuPrace?.id?.endsWith('celaCR') ?? false
-    const remote = REMOTE_TEXT.test(text)
-    if (!region && !remote && !anywhere) continue
+    // Hradec Králové or Pardubice, or work from home every day; nothing else, and not "unknown":
+    // a vacancy that names no place we can read is not kept on the chance it is near.
+    const town = mpsvTown(v.mistoVykonuPrace)
+    const remote = fullyRemote(text)
+    if (!town && !remote) continue
 
     const title = v.pozadovanaProfese?.cs?.trim()
     if (!title) continue
@@ -77,11 +70,11 @@ export async function fetchMpsv(day: string): Promise<MpsvFound[]> {
       url: DETAIL(v.portalId),
       title,
       company: v.zamestnavatel?.nazev?.trim() ?? null,
-      location: city ?? region ?? (anywhere ? 'celá ČR' : null),
+      location: town ?? 'z domova',
       remote,
       salaryMin: v.mesicniMzdaOd ?? null,
       salaryMax: v.mesicniMzdaDo ?? null,
-      text: postingText(v, title, city ?? region ?? (anywhere ? 'celá ČR' : 'neuvedeno')),
+      text: postingText(v, title, town ?? 'z domova'),
     })
   }
   return found

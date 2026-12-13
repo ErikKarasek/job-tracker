@@ -1,7 +1,7 @@
 // StartupJobs (JSON API) and Profesia (server-drawn list). Run with: npm run test:unit
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseProfesia, parseStartupJobs } from '../../server/scout/boards.ts'
+import { parseEasyPrace, parseProfesia, parseStartupJobs } from '../../server/scout/boards.ts'
 
 const offer = (over: Record<string, unknown>) => ({
   id: 1,
@@ -74,4 +74,41 @@ test('Profesia list rows: encoded links, employer, place, remote', () => {
   assert.equal(found[1].company, 'Firma & syn')
   assert.equal(found[1].location, 'Pardubice')
   assert.equal(found[1].remote, false)
+})
+
+const easyItem = (href: string, title: string, place: string, company: string, pay?: string) => `
+<a id="1" class="NabidkaItem" href="${href}" data-server-side-vysledek-hledani-blok-typ="zaznam">
+  <span class="NabidkaItem-title">
+    ${title}  </span>
+  <span class="NabidkaItem-info">
+    <span class="NabidkaItem-infoItem is-locality">
+      <svg xmlns="http://www.w3.org/2000/svg"><path d="M20 10"></path></svg>
+      ${place}
+    </span>
+    <span class="NabidkaItem-infoItem"><svg><circle></circle></svg> ${company} </span>
+    <span class="NabidkaItem-infoItem"> Plný úvazek </span>
+  </span>
+  ${pay ? `<span class="NabidkaItem-label"><span class="NabidkaItem-labelValue">${pay}</span></span>` : ''}
+</a>`
+
+test('Easy-práce offers: town without the distance note, company, pay', () => {
+  const [a, b, c] = parseEasyPrace(
+    easyItem('/nabidka/it-specialista/633086', 'IT Specialista – správce systémů a sítí', 'Hradec Králové', 'PŘEDVÝBĚR.CZ a.s.', '45 000 - 50 000 Kč') +
+      easyItem('/volne-misto/it-pracovnik/1528487', 'IT pracovník', 'Pardubice (do 19 km od Hradce Králové)', 'K a S, s.r.o.', 'od 40 000 Kč') +
+      easyItem('/nabidka/remote-full-stack/623669', 'Remote Full-stack Developer Ruby', 'Česká republika', 'Jobs Contact Personal, s.r.o.'),
+  )
+  assert.equal(a.url, 'https://www.easy-prace.cz/nabidka/it-specialista/633086')
+  assert.equal(a.title, 'IT Specialista – správce systémů a sítí')
+  assert.equal(a.location, 'Hradec Králové')
+  assert.equal(a.company, 'PŘEDVÝBĚR.CZ a.s.')
+  assert.deepEqual([a.salaryMin, a.salaryMax, a.remote], [45000, 50000, false])
+  assert.equal(b.location, 'Pardubice')
+  assert.deepEqual([b.salaryMin, b.salaryMax], [40000, null])
+  assert.equal(c.location, 'Česká republika')
+  assert.deepEqual([c.salaryMin, c.remote], [null, true])
+})
+
+test('Easy-práce: a town near Hradec is not Hradec', () => {
+  const [p] = parseEasyPrace(easyItem('/nabidka/plc/594585', 'Programátor PLC', 'Nový Bydžov (do 25 km od Hradce Králové)', 'DISPONERO s.r.o.'))
+  assert.equal(p.location, 'Nový Bydžov')
 })

@@ -128,12 +128,15 @@ export async function tick(env: ScoutEnv): Promise<TickResult> {
     }
   }
 
-  // 1d. Other job boards (boards.ts): StartupJobs and Profesia, each read once a day.
+  // 1d. Other job boards (boards.ts): StartupJobs, Profesia and Easy-práce, each read once a day.
   for (const board of BOARDS) {
     const step = `search:board:${board.key}`
     if (done.has(step)) continue
     try {
-      const found = await fetchBoard(board)
+      // Easy-práce's IT field also lists factory and quality jobs; keep the titles that read as IT,
+      // as for a careers page.
+      const listed = await fetchBoard(board)
+      const found = board.key.startsWith('easyprace') ? listed.filter((f) => looksLikeIt(f.title)) : listed
       const added = await insertFound(env, found.map((f) => ({ ...f, query: board.label })))
       // Marked on success only: a failed board is tried again on the next tick, and the boards
       // after it are not held up by it.
