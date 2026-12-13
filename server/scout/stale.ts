@@ -8,7 +8,9 @@ export const RECHECK_EVERY_MS = 20 * 3600 * 1000
 
 // The Labour Office links are a single-page app behind a # route, so the server answers 200 for
 // any id and the page cannot tell. Its vacancies are taken as gone after this long instead.
-const UNVERIFIABLE = /^https:\/\/up\.gov\.cz\//
+// LinkedIn postings (from Erik's own job-alert e-mails) are not fetched by the scout at all: its
+// terms forbid automated access, so they too only expire by age.
+const UNVERIFIABLE = /^https:\/\/(up\.gov\.cz|(www\.)?linkedin\.com)\//
 const UNVERIFIABLE_MAX_AGE_MS = 45 * 24 * 3600 * 1000
 
 /** Whether a posting's URL can be checked by fetching it. */

@@ -13,7 +13,7 @@ import {
   updateApplication,
 } from './db'
 import { runAgent } from './agent/run'
-import { tick } from './scout/tick'
+import { insertFound, tick } from './scout/tick'
 import { fetchJobPosting } from './agent/tools'
 import { PHONE, cv } from './cv/content'
 import { tailorCv, type Tailoring } from './cv/tailor'
@@ -112,6 +112,26 @@ app.get('/api/suggestions', requireAdmin, async (c) => {
 })
 
 // Accepting turns the suggestion into a Wishlist card; both happen in one batch.
+// Postings from LinkedIn job-alert e-mails, sent by job-mail, which reads Erik's mail. They go
+// through the same filters as the scout's own finds (board, repeats, commute, triage) but land in
+// the inbox unscored: scoring would mean fetching the LinkedIn page, and LinkedIn's terms forbid
+// automated access. Erik opens them himself; the agent reads one only when he asks for a letter.
+app.post('/api/suggestions/import', requireAdmin, async (c) => {
+  const body = await c.req.json<{ source?: string; postings?: unknown }>().catch(() => null)
+  const list = Array.isArray(body?.postings) ? body.postings : null
+  if (!list || list.length > 100) return c.json({ error: 'postings: an array of at most 100' }, 400)
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 300) : null)
+  const found = []
+  for (const p of list as Record<string, unknown>[]) {
+    const url = str(p?.url)
+    const title = str(p?.title)
+    if (!url || !title || !/^https:\/\/(www\.)?linkedin\.com\/jobs\/view\/\d+\/$/.test(url)) continue
+    found.push({ url, title, company: str(p.company), location: str(p.location), remote: p.remote === true, query: str(body?.source) ?? 'LinkedIn' })
+  }
+  const added = await insertFound(c.env, found, { unscored: 'Not scored: a LinkedIn posting, which the scout does not fetch. Open it to judge it yourself.' })
+  return c.json({ received: list.length, valid: found.length, added })
+})
+
 app.post('/api/suggestions/:id/accept', requireAdmin, async (c) => {
   const s = await c.env.DB.prepare("SELECT * FROM suggestions WHERE id = ? AND status = 'new'")
     .bind(c.req.param('id'))

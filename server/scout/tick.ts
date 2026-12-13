@@ -317,7 +317,7 @@ async function search(env: Env, source: Source, place: Place, page: number) {
   return { cards: found.length, added }
 }
 
-type Candidate = {
+export type Candidate = {
   url: string
   title: string
   company: string | null
@@ -330,8 +330,12 @@ type Candidate = {
   text?: string
 }
 
-/** Queues what a source found, minus what is on the board or already suggested. Returns how many. */
-async function insertFound(env: Env, found: Candidate[]) {
+/**
+ * Queues what a source found, minus what is on the board or already suggested. Returns how many.
+ * `unscored`: put them straight in the inbox with this note instead of queueing them for a score,
+ * for a source whose pages the scout must not fetch (LinkedIn, see /api/suggestions/import).
+ */
+export async function insertFound(env: Env, found: Candidate[], opts: { unscored?: string } = {}) {
   const now = new Date().toISOString()
   // Already on the board, by URL: nothing to suggest.
   const onBoard = new Set(
@@ -363,8 +367,8 @@ async function insertFound(env: Env, found: Candidate[]) {
     })
     .map((f) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO suggestions (id, job_url, title, company, location, remote, query, status, priority, salary_min, salary_max, posting_text, found_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO suggestions (id, job_url, title, company, location, remote, query, status, priority, salary_min, salary_max, posting_text, found_at, fit_summary)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         crypto.randomUUID(),
         f.url,
@@ -373,11 +377,12 @@ async function insertFound(env: Env, found: Candidate[]) {
         f.location,
         f.remote ? 1 : 0,
         f.query,
-        ...triaged(f.title),
+        ...triaged(f.title, opts.unscored),
         f.salaryMin ?? null,
         f.salaryMax ?? null,
         f.text ?? null,
         now,
+        opts.unscored ?? null,
       ),
     )
   if (inserts.length === 0) return 0
@@ -389,9 +394,9 @@ async function insertFound(env: Env, found: Candidate[]) {
 // in November 2026 and asked to keep it out anyway.
 const EXCLUDED_COMPANIES = /\bunicorn\b/i
 
-function triaged(title: string): [string, number] {
+function triaged(title: string, unscored?: string): [string, number] {
   const t = triage(title)
-  return [t.skip ? 'skipped' : 'queued', t.priority]
+  return [t.skip ? 'skipped' : unscored ? 'new' : 'queued', t.priority]
 }
 
 // Share of postings the small model rates below PRECISE_FROM that Mistral scores anyway (above).
