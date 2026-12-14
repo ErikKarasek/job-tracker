@@ -367,8 +367,8 @@ export async function insertFound(env: Env, found: Candidate[], opts: { unscored
     })
     .map((f) =>
       env.DB.prepare(
-        `INSERT OR IGNORE INTO suggestions (id, job_url, title, company, location, remote, query, status, priority, salary_min, salary_max, posting_text, found_at, fit_summary)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO suggestions (id, job_url, title, company, location, remote, query, status, priority, salary_min, salary_max, posting_text, found_at, fit_summary, scored_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         crypto.randomUUID(),
         f.url,
@@ -383,6 +383,8 @@ export async function insertFound(env: Env, found: Candidate[], opts: { unscored
         f.text ?? null,
         now,
         opts.unscored ?? null,
+        // Both digests count a posting as new today by scored_at; an unscored import is as scored as it gets.
+        opts.unscored ? now : null,
       ),
     )
   if (inserts.length === 0) return 0
